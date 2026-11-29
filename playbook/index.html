@@ -199,6 +199,44 @@ scripts/claim.sh release review 43 &quot;$claim_sha&quot;
 </tbody>
 </table>
 <p><strong>The rule behind the table:</strong> if a step needs the human's account, device, face, money, or judgment, agents prepare everything up to it, hand it over with the exact next step, and verify the result directly afterwards — never trust a report that it worked.</p>
+<h2>12. RSI loops: scheduled work that improves the project itself</h2>
+<p>The playbook above is static. The loop that keeps it alive is not: a scheduled agent run that watches the project, does the next piece of work, and files what it finds. Recursive self-improvement, run as a cron, not as a hope. Live on both projects since Nov 28, 2026.</p>
+<h3>The loop, as actually run</h3>
+<p>One scheduled run per repo, every 10 minutes, staggered 5 minutes apart so they never fire at the same moment (<code>beech-repo-work</code>, <code>dekki-repo-work</code>). Each run, in order:</p>
+<ol>
+<li><strong>Triage open PRs.</strong> Sync <code>origin/main</code>, list open PRs, check CI status and mergeability, read outside-review comments and address the feedback (fix nits, push, wait for the outside re-review — never self-review). If an outside review says LAND and CI is green and it is mergeable, land it and verify deploy health. If a PR is only waiting on outside review with nothing to fix, leave it.</li>
+<li><strong>Work the next ready item.</strong> One item per run — the next ready entry in Beech's <code>docs/BACKLOG.md</code> ("Up next" first) or the highest-priority unclaimed, unblocked Dekki issue, claimed per the repo's claim procedure. Own worktree (Beech) or the shared checkout when clean (Dekki). Open a PR, confirm CI green, leave it for outside review. Never start an item blocked on the human (a portal step, a secret, a decision) — note it and move on.</li>
+<li><strong>File new items for genuine gaps.</strong> Bugs and gaps found while working go into the backlog / GitHub issues with evidence (logs, repro, <code>file:line</code>). No vague ideas. The cross-harness reviewer works this way too — Dekki's #136 and #137 were filed by the reviewer, not the author.</li>
+<li><strong>Push app updates.</strong> Beech: check App Store Connect for a newer processed iOS build than the one in Testing with the Family group; if one is Ready to Submit, submit it with testers auto-notified and a What-to-Test note. Never submit a build still processing, never anything for App Store review. Every production deploy auto-builds a new iOS build, so a new one usually appears after a merge.</li>
+<li><strong>Check server errors in parallel.</strong> A second stream (a subagent) runs alongside the repo work, never serially before or after it: <code>gcloud monitoring alerts list</code> plus Cloud Logging for 5xx, client errors, and slow queries in the last few hours. A real bug becomes a fix PR under the same standing rules. Stale, bot, or designed noise gets logged and left alone.</li>
+</ol>
+<p><strong>Report only on change.</strong> The run reports to the human's main chat only when something was opened, landed, or filed. No-change runs stay silent. Every run logs a "started" line and its outcome to a run log in the goal workspace.</p>
+<h3>Overlap guard: the loop must not fight itself</h3>
+<p>A 10-minute cadence means a previous run may still be working. The guard is a log, not a lock: if the log's latest entry is "started" with no outcome, the new run does triage, filing, and the TestFlight check only — it starts no new backlog work. Dekki adds a dirty-checkout guard: if the shared checkout is dirty or another agent holds the claim, triage + filing only. A run that takes longer than its cadence degrades to triage instead of doubling up.</p>
+<h3>Metrics: check them, propose new ones, don't re-chase old ones</h3>
+<ul>
+<li><strong>Check the metrics every run, against a written baseline.</strong> Beech's known baseline (Nov 28): 8 stale p95-latency incidents, one per old revision, current p95 39–215ms vs a 1000ms threshold — never auto-closed, no live cause, do not chase. A loop that re-reports a known baseline every 10 minutes is noise, not signal; record the baseline once and compare against it.</li>
+<li><strong>A new metric earns its place by naming an owner, a threshold, and an action.</strong> Beech's alerts pass this test: uptime (2 min), 5xx (any in 10 min), p95 &gt;1s for 5 min, Cloud SQL CPU &gt;80%, connections &gt;20 — all to the human's email, all with a next step. A metric with no action attached is a dashboard nobody reads. Changing an alert threshold is a human policy call, not a loop decision.</li>
+<li><strong>Propose metrics from the failures you actually see.</strong> The client-error feed (unhandled errors, max 10/page load) caught the double-prefixed <code>/api/api/</code> route and the retrying dynamic import — those became PR #222 with fail-before/pass-after tests. When a loop finds a failure class with no metric covering it, the fix PR should add the metric or the test, not just the patch.</li>
+<li><strong>Budgets are metrics too.</strong> Bundle size (330 KB gzip), TLC state budgets, perf budgets in CI — a regression files an issue; a budget change is reviewed alongside the model.</li>
+</ul>
+<h3>Features: propose, don't impose</h3>
+<p>The loop proposes features from three sources, and the human disposes:</p>
+<ul>
+<li><strong>User feedback, read-only.</strong> Beech's Discord monitor acks every message once and posts a shipped reply when the change is live — but <code>#feedback</code> is a summary for the human, not a work queue. The loop never changes the game because of feedback unless the human asks.</li>
+<li><strong>Gaps found while working.</strong> A missing metric, a manual step that should be a script, a doc that agents keep misreading — file it with evidence and let the human prioritize it.</li>
+<li><strong>Review follow-ups.</strong> Outside reviews file the structural work (Dekki #136/#137). Treat reviewer-filed issues as first-class backlog, not as criticism to argue with.</li>
+</ul>
+<p>A human "no" is recorded as a pass and never re-surfaced by the loop — "stay five", "sunglasses out for now", passed-on investments. The loop's job is to keep proposing, not to keep asking.</p>
+<h3>Debugging CI/CD is part of the loop, not an interruption</h3>
+<ul>
+<li><strong>Know which checks actually ran.</strong> Beech PR CI never compiles Android — the release workflow is the first real Android compile. A native change isn't verified until that run is green.</li>
+<li><strong>Re-run infra flakes, don't chase code.</strong> Maven Central 429s, runner queue delays, and ephemeral-runner signing quirks are not code problems. The loop re-runs once and moves on; a second identical failure gets investigated, not looped.</li>
+<li><strong>Prove fixes with fail-before/pass-after.</strong> Reverting only the fix must reproduce the failure (PR #222's rootApp test fails with the exact production 404; PR #224's hookTimeout fix: without it all touched files fail on 10s timeouts, with it 31/31 pass). A fix without a failing-before test is a guess.</li>
+<li><strong>Keep the loop's own tooling in the repo.</strong> The run log, the baseline note, the overlap guard, and the job definition itself are checked in or saved as the schedule — so a new agent can read how the loop works before its first run.</li>
+</ul>
+<h3>Cadence: match it to cost and signal</h3>
+<p>Not everything runs every 10 minutes. Beech's actual cadences: Discord monitor every 5 minutes (cheap, high signal — acks only), repo work every 10 minutes (mostly triage, mostly silent), CI watch on <code>main</code> every 30 minutes, inbox triage every 2 hours. A loop that fires faster than its signal arrives just burns context and re-reports the same state. Start daily; tighten only the loops whose runs keep finding real work. The stop condition for every loop is the same: the human says stop.</p>
 <hr />
 <h2>Starter checklist</h2>
 <p>Copy this into a new repo's <code>docs/playbook-checklist.md</code> and tick it off as you go.</p>
@@ -217,6 +255,9 @@ scripts/claim.sh release review 43 &quot;$claim_sha&quot;
 <li>[ ] Feedback loop: user channel watched (Discord/forum), ack-once discipline, shipped-reply-on-deploy discipline</li>
 <li>[ ] Domain bought early; subdomain layout decided; domain mappings created <em>after</em> the service exists; DNS cutover verified from the public internet; OAuth origins updated for every new host</li>
 <li>[ ] Mobile (if any): final <code>appId</code> chosen before first store upload; signing secrets set by the human; internal → closed → production tracks; release workflow treated as the first real Android compile</li>
+<li>[ ] RSI loop scheduled: one run per repo (start daily, tighten only where runs keep finding real work) — triage open PRs, work one ready item, file gaps with evidence, check server errors in parallel, submit new TestFlight builds, report only on change, silent otherwise</li>
+<li>[ ] Overlap guard written into the loop: run log with "started" + outcome lines; a run that finds a previous run still going does triage + filing only, no new work</li>
+<li>[ ] Metrics baseline written down (known stale alerts, current p95/latency/budget numbers) so the loop compares against it instead of re-reporting it; every new metric names an owner, a threshold, and an action</li>
 <li>[ ] Human-only list written in the repo (<code>BACKLOG.md</code> "Owner" section): store accounts, payments, legal, DNS cutover, physical-device checks</li>
 </ul>
 <hr />
