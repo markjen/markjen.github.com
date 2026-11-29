@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AI Agentic Development Playbook — Mark Jen</title>
+  <meta name="description" content="A cookbook for setting up fully AI-driven software projects, drawn from building Beech and Dekki.">
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; line-height: 1.6; color: #1a1a1a; max-width: 720px; margin: 0 auto; padding: 48px 24px; }
+    h1 { font-size: 28px; margin: 0 0 8px; }
+    h2 { font-size: 20px; margin: 36px 0 8px; border-top: 1px solid #e5e5e5; padding-top: 24px; }
+    h3 { font-size: 16px; margin: 24px 0 8px; }
+    p { margin: 0 0 16px; }
+    a { color: #0969da; }
+    code { background: #f6f8fa; padding: 2px 5px; border-radius: 4px; font-size: 14px; }
+    pre { background: #f6f8fa; padding: 16px; border-radius: 6px; overflow-x: auto; }
+    pre code { background: none; padding: 0; }
+    blockquote { border-left: 3px solid #d0d7de; margin: 0 0 16px; padding: 4px 16px; color: #57606a; }
+    table { border-collapse: collapse; margin: 0 0 16px; font-size: 14px; }
+    th, td { border: 1px solid #d0d7de; padding: 8px 12px; text-align: left; vertical-align: top; }
+    th { background: #f6f8fa; }
+    ul { margin: 0 0 16px; padding-left: 24px; }
+    li { margin-bottom: 6px; }
+    hr { border: none; border-top: 1px solid #e5e5e5; margin: 32px 0; }
+    nav { margin-bottom: 32px; font-size: 14px; color: #666; }
+    footer { margin-top: 48px; color: #666; font-size: 14px; }
+  </style>
+</head>
+<body>
+  <nav><a href="/">← Mark Jen</a></nav>
+<h1>The AI Agentic Development Playbook</h1>
+<p><em>How to run a software project where a human directs and AI agents do the work — distilled from building <a href="https://play.beech.games">Beech</a> (a Babylon.js beach-building game) and <a href="https://github.com/markjen/dekki">Dekki</a> (a persistent invite-only card table) in November 2026, with multiple AI agents working in parallel under one human director.</em></p>
+<blockquote>
+<p><strong>TL;DR:</strong> The human is the director and the only approver. Agents write the code, open the PRs, and prove their work. Nothing lands without an independent review and green CI. Everything important — infra, specs, secrets, deploys — lives in the repo as code or docs, so any agent can pick up any task cold.</p>
+</blockquote>
+<hr />
+<h2>1. Principles</h2>
+<ul>
+<li><strong>Human as director, agents as crew.</strong> The human sets direction, makes product decisions, and approves landings. Agents do the research, the implementation, the testing, and the proof. A terse one-line steer from the human ("stay five", "reuse the variant column") is a decision — apply it across the whole task, don't re-litigate it.</li>
+<li><strong>Proof over claims.</strong> "Done" means: PR number, CI status, and deploy health. A check-in gets answered with evidence, not a yes. Green PR checks are proof only for the checks that actually ran (see §7 — Beech PR CI never compiles Android).</li>
+<li><strong>One source of truth per thing.</strong> GitHub Issues for Dekki's backlog; <code>docs/BACKLOG.md</code> for Beech's. The repo's docs, not chat history, are where decisions live — chat is ephemeral, the repo is not.</li>
+<li><strong>Agents are disposable, the repo is not.</strong> Any agent session can die or be replaced. Every task must be pick-up-able from the repo alone: specs, ADRs, runbooks, and checklists checked in next to the code.</li>
+<li><strong>Fix it, don't offer to fix it.</strong> When a review finds nits, fix them and get a re-review. Never offer "fix or leave them" as a choice.</li>
+</ul>
+<h2>2. Repo setup</h2>
+<ul>
+<li><strong>Branch protection on <code>main</code>, from day one.</strong> Require pull requests, required status checks, one approval from a distinct account, dismissal of stale approvals, and resolved conversations. Disable direct pushes and bypass for routine work.</li>
+<li><strong>No direct commits to <code>main</code> — ever.</strong> Every change, however small, goes up as a branch with a PR. This is the rule that makes everything else enforceable.</li>
+<li><strong>CI is the gate, not a suggestion.</strong> Dekki's CI runs <code>cargo fmt --check</code>, <code>cargo clippy -D warnings</code>, <code>cargo test</code> (unit, integration, doc), <code>cargo deny</code>, protobuf lint/compatibility, doc-link validation, and every checked-in TLC model configuration — and publishes per-check timings. Beech runs typecheck, unit tests, a headless-browser smoke test (<code>npm run smoke</code>), and a performance budget check (<code>npm run perf</code> against <code>perf/budget.json</code>) on PRs that touch the app.</li>
+<li><strong>Scaffold the whole layout up front.</strong> Dekki's first tasks (#36 Rust workspace, #37 Flutter scaffold) created every directory before feature work started, so later tasks add files inside their own area instead of editing shared manifests. Each task's issue carries a <strong>Writes</strong> line — its owned paths. Writing outside it requires reporting first.</li>
+<li><strong>Keep a <code>docs/</code> that agents actually read.</strong> Architecture, deployment, runbooks, and decisions live in the repo. Dekki's <code>docs/development.md</code> is the delivery contract; Beech's <code>docs/GCP.md</code>, <code>docs/MOBILE.md</code>, and <code>docs/OBSERVABILITY.md</code> are the operations manuals.</li>
+</ul>
+<h2>3. Agent workflow: parallel agents without collisions</h2>
+<h3>Beech model — one worktree per agent</h3>
+<p>Every agent gets its own git worktree, never the shared checkout:</p>
+<pre><code class="language-bash">cd ~/workspace/beech
+git fetch https://github.com/markjen/beech.git main:refs/remotes/origin/main
+git worktree add ~/workspace/beech-&lt;task&gt; &lt;branch&gt;   # based on origin/main
+</code></pre>
+<ul>
+<li>All work, tests, and commits happen inside that agent's worktree. Never touch another agent's worktree or the main checkout.</li>
+<li>Never use <code>git stash</code> in a shared repo while other agents work in sibling worktrees — stashes are shared across worktrees and one agent's stash can surface another's draft changes. Use a temp commit or a scratch branch instead.</li>
+<li>Push over HTTPS via <code>gh</code>, not SSH (SSH pushes are blocked by the egress proxy). Keep worktree remotes on <code>https://github.com/markjen/beech.git</code>. If a push fails with <code>could not read Username</code>, re-run <code>gh auth setup-git</code> — the credential helper was lost.</li>
+<li>Stacked PRs land in order: merge the parent without deleting its branch (so the child stays alive), retarget the child to <code>main</code>, rebase, then merge. Never force-push a rebased child after its parent branch was deleted — GitHub won't let you reopen the auto-closed PR; open a fresh one.</li>
+<li>Before landing a PR that adds a migration, fetch <code>origin/main</code> and renumber to the next free migration number. Before introducing a secret name, check Secret Manager and <code>main</code> for a collision.</li>
+</ul>
+<h3>Dekki model — claims, not worktrees</h3>
+<p>Dekki uses one shared checkout per task and an explicit claim system instead of worktrees (its <code>AGENTS.md</code>: "Use the existing checkout in each cloud task. Create a worktree only when the user explicitly asks for one"). Coordination is by atomic Git-ref claims:</p>
+<pre><code class="language-bash">scripts/claim.sh acquire issue 42 codex/session-a &quot;$work_base_sha&quot;
+claim_sha=$(scripts/claim.sh acquire review 43 claude/session-b &quot;$pr_head_sha&quot;)
+scripts/claim.sh status review 43
+scripts/claim.sh release review 43 &quot;$claim_sha&quot;
+</code></pre>
+<ul>
+<li>One author per issue, one reviewer per PR. The first successful claim wins; claims live in <code>refs/heads/claims/issue/*</code> and <code>refs/heads/claims/review/*</code>.</li>
+<li>A claim is released only with the original claim SHA (compare-and-delete push), so an old SHA can't clear a newer owner's claim. Time alone never expires a claim — a coordinator clears an abandoned one only after confirming the holder stopped, and records the handoff on GitHub.</li>
+<li>If a claim is already held, pick other work or coordinate with the owner. Don't start editing first and ask later.</li>
+</ul>
+<h3>Either way</h3>
+<ul>
+<li><strong>Split work by outcome, not by file.</strong> Share the base revision, the API/model assumptions, and which files each worker owns. Land prerequisite PRs first. Pause overlapping edits until ownership is resolved.</li>
+<li><strong>Hand off with pointers, not dumps.</strong> Pass issue numbers, file paths, PR heads (exact SHAs), and CI links between agents so each fetches only the context it needs. Keep repeated procedures in repo skills (Dekki: <code>.agents/skills/</code> with a thin pointer in <code>.claude/skills/</code>; CI fails when a pointer is missing) and deterministic checks in <code>scripts/</code>.</li>
+</ul>
+<h2>4. Review discipline</h2>
+<p>This is the load-bearing wall. Everything else is negotiable; this isn't.</p>
+<ul>
+<li><strong>Never review your own PRs.</strong> No self-review by any agent in the same harness counts as "reviewed". Reviews come from an outside agent — a different harness and model (Claude, Codex, Gemini), run by the human elsewhere. A separate Muse instance's self-review is not enough.</li>
+<li><strong>The reviewer is a different agent from the author, and lands the PR.</strong> The author hands off the exact head SHA. The reviewer acquires the review claim, reviews that SHA, and merges only after required checks pass and feedback is resolved — verifying the merge commit on <code>main</code> and that the linked issue closed or was updated.</li>
+<li><strong>Always fix review nits and get a focused re-review.</strong> Never offer "fix or leave them" as a choice. A new substantive commit requires another look at the new head.</li>
+<li><strong>Always land once reviewed and clean.</strong> Once an outside review is in and the PR is clean (CI green, mergeable, feedback addressed), land it without asking for a merge go-ahead each time.</li>
+<li><strong>Verify the landing before reporting it.</strong> Report a PR as merged only after seeing the merge on <code>main</code> — and, for user-facing changes, the deploy that follows it.</li>
+<li><strong>Branch protection backs this up mechanically:</strong> one approval from a distinct account, stale-approval dismissal, resolved conversations. When agents share one GitHub identity, the independent agent still performs the review and posts findings as a comment; where GitHub requires an approval, a separate authorized account must approve and merge.</li>
+</ul>
+<h2>5. Infrastructure as code</h2>
+<ul>
+<li><strong>Everything in Terraform, before it is provisioned or changed.</strong> Dekki's <code>infra/</code> has separate roots: <code>infra/bootstrap/</code> (projects, billing linkage, APIs, state bucket, WIF, deploy identities) and per-environment application roots (<code>infra/envs/{staging,production,sandbox}</code>), plus <code>infra/modules/{app,dns,web,ops}</code>.</li>
+<li><strong>Bootstrap is an operator apply, once.</strong> The first apply is done by a human operator with billing/project permissions (Dekki #39: 3 projects imported, 115 resources added, state bucket <code>dekki-tfstate</code> created, 51 API enablements, 3 WIF pools, 6 service accounts). State is then migrated to the versioned, locked GCS backend (<code>gs://dekki-tfstate/bootstrap/default.tfstate</code>). Never commit state files, plan files, or <code>.terraform/</code> — and put them in <code>.gitignore</code> (Dekki learned this the hard way: the gap was found after the first apply).</li>
+<li><strong>Workload Identity Federation, no keys.</strong> GitHub Actions deploys with short-lived credentials: one WIF pool per project, with separate <code>github-plan</code> and <code>github-apply</code> providers. The plan provider conditions on repo + <code>refs/heads/main</code>; the apply provider additionally conditions on the GitHub environment. Plan service accounts are read-only (<code>roles/viewer</code>); apply accounts hold exactly the roles the application roots need. Apply accounts never hold project IAM or WIF administration — the bootstrap root stays operator-applied.</li>
+<li><strong>Untrusted PRs get no cloud credentials.</strong> <code>terraform fmt -check</code> and <code>validate</code> run on every PR with no credentials at all. Credentialed plans run only from <code>main</code> via <code>workflow_dispatch</code> inside a protected GitHub environment, and plan artifacts are kept one day.</li>
+<li><strong>Environments: prod / staging / sandbox, from the start.</strong> Dekki created <code>dekki-prod</code>, <code>dekki-staging</code>, and <code>dekki-sandbox</code> as separate GCP projects with billing linked on day one. Beech runs <code>beech-prod</code> with a $100/month budget alert. Separate state and narrow identities per environment.</li>
+<li><strong>Fix drift in code, reconcile through the pipeline.</strong> Emergency recovery changes still need a matching IaC update afterwards. Run drift detection through the same Terraform roots.</li>
+<li><strong>Known gaps to close deliberately:</strong> Dekki's #136 (plan workflow could impersonate the apply identity — bind identities to <code>workflow_ref</code>, keep the plan job out of the apply environment, protect environments) and #137 (apply identities lacked the roles/APIs the app roots need). Both were filed by the cross-harness reviewer and fixed as one PR + one operator apply — the review process working as designed.</li>
+</ul>
+<h2>6. Specs before code</h2>
+<ul>
+<li><strong>Model first for anything with rules or durable state.</strong> Dekki: a change to game rules or shared/durable state starts with its TLA+ model in <code>spec/</code>, checked with TLC before code. The model decides the atomic boundaries and the tests. Eleven bounded models on <code>main</code> (TableLifecycle, TableSeating, ChipLedger, CardHandling, CardTable, SettlementIntegration, Hearts, CommandProtocol, GameFlow, HoldemPots, LocalAuthority) — each with a <code>.cfg</code>, state budgets in <code>scripts/ci-checks.py</code>, and CI running every checked-in configuration and publishing state counts.</li>
+<li><strong>Say when no model is needed, and why.</strong> The PR must record the reason when a relevant area needs no update. Silence isn't an answer.</li>
+<li><strong>Pin the rules in docs, not just in code.</strong> Dekki's <code>docs/rules/</code> pins each game's variant (e.g. Hearts: 2♣ leads, no point card on the first trick unless only point cards, hearts break, Q♠ = 13, shooting the moon = −16). Beech's <code>docs/BACKLOG.md</code> and <code>docs/STATUS.md</code> record decisions that differ from the original plan and why.</li>
+<li><strong>Mockups before UI.</strong> Dekki's spec mockup deck (21 screens, Material 3, Light/Dark/Auto) covers all four games before the Flutter app shell lands. The deck is the design review artifact — it caught the invite code as the weakest credential (8 Crockford Base32 chars, 40 bits) and forced rate limiting into the spec: ≤10 failed guesses per code per hour, ≤50 per IP per hour, 1-hour lockout, 90-day expiry, KMS keys.</li>
+<li><strong>Keep design and implementation aligned in the same PR.</strong> Update affected specs, tests, contract examples, architecture, and user flows in the same PR as behavior changes. Dekki's architecture doc carries an action-to-handler table mapping each TLA+ action to its Rust command and atomic boundary — updated by the task that owns that action.</li>
+<li><strong>Prototypes and spikes de-risk early.</strong> Dekki Phase 0: Rust/Verus proof prototype, app-links and Firebase guest-upgrade spike, Flutter-calling-Rust protobuf spike, and a LAN/Nearby device spike on physical hardware — before the vertical slice. Run the riskiest spike first; platform surprises found late cost the most.</li>
+</ul>
+<h2>7. Deploys &amp; releases</h2>
+<ul>
+<li><strong>One service for web and mobile.</strong> Beech: a single Cloud Run service serves the web app and the <code>/api/*</code> Hono API from the same origin (no CORS/cookie setup); Capacitor apps call the same API with a bearer token. Dekki: Cloud Run + regional Firestore + Identity Platform, one transactional head per table.</li>
+<li><strong>Deploy from <code>main</code> on every push.</strong> Beech's <code>deploy-gcp.yml</code> runs tests, builds the image, pushes to Artifact Registry, deploys, and smoke-tests the live URL. The server applies DB migrations at startup under a Postgres advisory lock. Dekki's deploy pipeline (#93) is gated on the app Terraform (#52) and the service (#73).</li>
+<li><strong>Mobile: the web build is the app.</strong> Beech wraps the same <code>dist/</code> in Capacitor 8 (<code>app.beech.beach</code>). <code>npm run build &amp;&amp; npx cap sync</code> after every web change. iOS bundles the web build (a new TestFlight build auto-built on each deploy); Android's hosted shell updates from the web. Version with <code>node scripts/set-version.mjs 1.0.0 1</code> — both stores reject a build number that isn't higher than the last.</li>
+<li><strong>Release workflow is the first real Android compile.</strong> Beech PR CI has no Mobile builds job — it never compiles Android. An Android compile error only surfaces in the release workflow. Treat that run as the first real compile and watch it after any native change; don't report a native change as verified until it has compiled there. (Mobile builds can also fail on Maven Central rate-limiting, HTTP 429 — that's not a code problem; re-run rather than chasing code.)</li>
+<li><strong>Staged store rollouts.</strong> Internal testing first, then closed testing (Play needs ≥12 testers opted in ≥14 days for production), then production. The first Play upload must be done by hand in Play Console before the API accepts uploads. iOS signing: Apple's certificate cap (2 dev / 3 distribution per team) broke automatic signing on ephemeral runners — Beech moved to manual stored signing (PR #213), with secrets set by the human.</li>
+<li><strong>Payments: prove it end to end, then switch.</strong> Beech Stripe went live only after a $0.99 purchase, grant, refund, and revocation were all proven end to end (Nov 27). Stripe is merchant of record for web sales; Xsolla stays as the documented restore path. In-app purchases go through StoreKit 2 / Play Billing only — the server verifies the store's proof (<code>POST /api/store/purchase</code>) and grants once; refunds arrive as store notifications and revoke.</li>
+</ul>
+<h2>8. Secrets &amp; credentials</h2>
+<ul>
+<li><strong>Secret Manager, never the repo.</strong> DB passwords, Stripe keys, webhook signing secrets, Printful tokens, keystore passwords — all in Secret Manager (Beech) or Secret Manager + KMS (Dekki), referenced by name, never by value. Give each webhook endpoint its own signing secret name; reuse a name only when endpoint and purpose match.</li>
+<li><strong>No long-lived keys for CI.</strong> WIF only (see §5). The deploy identity is a service account impersonated by GitHub Actions, not a key file.</li>
+<li><strong>Signing keys live outside git, backed up once.</strong> Beech's Android upload keystore (<code>beech-upload.jks</code>) is created once, kept outside git, and stored base64 in a repo secret. Losing it means Play's key-reset process. iOS signing uses App Store Connect API keys (key ID, issuer ID, <code>.p8</code> base64) as repo secrets.</li>
+<li><strong>Treat secret-scanner alerts as guilty until proven innocent — then record the verdict.</strong> GitGuardian flagged a "Generic Password exposed" in Beech on Nov 26; investigation showed only Secret Manager references, no real credentials. The false positive was recorded in memory so it isn't re-investigated. A real leak gets rotated, not debated.</li>
+<li><strong>Keep secret values out of logs, plan output, and Terraform state</strong> wherever the provider supports separate value delivery. Dekki excludes invite codes and invite URLs from logs and analytics entirely; Beech's telemetry never sends query strings (they can hold <code>?visit=</code> codes) and never logs user IDs, beach IDs, or IPs as metric labels.</li>
+</ul>
+<h2>9. Observability &amp; feedback loops</h2>
+<ul>
+<li><strong>Structured JSON logs + log-based metrics.</strong> Beech: one JSON line per request (<code>server/src/observability.ts</code>), metrics computed from those lines — no exporter, no extra service. Dashboard + five alerts in Terraform (<code>infra/monitoring.tf</code>): uptime (site + <code>/api/health</code>, 2 min), 5xx (any in 10 min), p95 latency &gt;1 s for 5 min, Cloud SQL CPU &gt;80%, connections &gt;20. All to the human's email. Cost at this scale: ~$0.60/month for alerting.</li>
+<li><strong>Stale alerts are noise — close them or say why not.</strong> Beech carried 8 open GCP incidents that were stale p95 alerts from old revisions; they never auto-closed and drowned the one real signal. Triage alerts; don't let dead ones accumulate.</li>
+<li><strong>Client errors are a first-class signal.</strong> Beech's client reporter (<code>src/net/telemetry.ts</code>) sends unhandled errors (max 10/page load) and page-load timings to <code>POST /api/client-events</code> — unauthenticated by design, 2 KB cap, known fields only, 30/min per IP. That feed caught real bugs: a double-prefixed <code>/api/api/account/identities</code> route (497 GET 404s in 24h) and an unhandled dynamic-import rejection retrying every sync — both fixed in Beech PR #222, with fail-before/pass-after tests proving the fix.</li>
+<li><strong>Close the loop with users, in public.</strong> Beech's Discord monitor polls <code>#feedback</code>, <code>#bugs</code>, <code>#general</code> every 5 minutes, acks every message once, and — the discipline that matters — posts a <strong>"Shipped — [what changed] is live now"</strong> reply to the original message once the change is merged <em>and</em> deployed live. One shipped reply per message, never more. The monitor can't see deploys, so the agent landing the PR posts it as part of landing. <code>#bugs</code> is work to start (reproduce first; never fix a report you can't reproduce). <code>#feedback</code> is read-only summary for the human — don't change the game because of feedback unless the human asks.</li>
+<li><strong>Budgets, not vibes.</strong> Beech's <code>npm run perf</code> checks draw calls, meshes, bundle size, and tick time against <code>perf/budget.json</code> in CI. Dekki's TLC state budgets and benchmark medians play the same role. A regression files an issue; a budget change is reviewed alongside the model.</li>
+</ul>
+<h2>10. Domains, DNS &amp; SSL</h2>
+<ul>
+<li><strong>Buy the domain early — the clocks don't depend on code.</strong> Dekki's roadmap calls this out explicitly: domain (#53), Apple/Google developer accounts, legal review, and the Play closed-testing period all start early because their lead times are external. Dekki bought <code>dekki.games</code> ($20 first year, Squarespace, auto-renew on) the same week the repo was created; <code>dekki.com</code> and <code>dekki.app</code> were taken (the latter a name collision in the same space).</li>
+<li><strong>Subdomain layout, decided up front.</strong> Dekki: apex = info site; <code>play.</code> = web app and join links (<code>/j/ABCD-EFGH</code>); <code>api.</code> = service; <code>sandbox.</code> = sandbox; <code>staging.</code> subdomains. Beech: <code>play.beech.games</code> (game), <code>beech.markjen.com</code> (API origin for mobile), <code>beech.games</code> (landing), <code>www.</code> 301s to apex, <code>admin.beech.games</code> (separate admin service), <code>beechshore.com</code> (public shore site, served by the same service via Host-header routing).</li>
+<li><strong>Cloud Run domain mappings + registrar DNS, in that order.</strong> <code>gcloud beta run domain-mappings create --service beech --domain beech.markjen.com --region us-central1</code>, then add the DNS records it prints in the registrar (Squarespace for Beech/Dekki). Certificate provisioning waits on DNS — the mapping prints records, the registrar serves them, Google provisions the cert. Nothing to configure on the server; TLS is automatic once DNS resolves.</li>
+<li><strong>Verify the domain before mapping it.</strong> <code>beechshore.com</code> wasn't in the GCP account's verified-domains list, so mapping would have failed — run <code>gcloud domains verify beechshore.com</code> (browser flow to Search Console; add its TXT record in the Squarespace zone) <em>before</em> creating the mapping.</li>
+<li><strong>Deploy the service before mapping it.</strong> The mapping fails if the service doesn't exist yet. Order: deploy → <code>terraform apply -var admin_custom_domain=admin.beech.games</code> → add DNS records → add the new origin to the OAuth client's Authorized JavaScript origins (Google sign-in on the new host won't work until this is done).</li>
+<li><strong>DNS cutover is a human step, and it lags.</strong> <code>beech.games</code> still pointed at Squarespace after the mapping existed, until the DNS cutover there — the server already answered the host, but traffic didn't arrive. Track "mapping created" and "DNS cut over" as separate states; don't report a domain as live until the cutover is verified from the public internet.</li>
+<li><strong>Keep manual mappings honest.</strong> Beech's <code>beech.games</code> mapping was created manually with <code>gcloud</code>; the Terraform equivalent is <code>var.custom_domain</code> in <code>infra/main.tf</code>. A manual mapping the Terraform state doesn't know about is drift — import it or codify it, and note it in the docs until then.</li>
+</ul>
+<h2>11. What to automate vs. what only the human does</h2>
+<p><strong>Agents do:</strong> research, scaffolding, implementation, tests, docs, PRs, reviews of <em>other agents'</em> PRs (cross-harness), CI triage, deploy monitoring, Discord ack/shipped replies, backlog grooming, cost/latency measurement.</p>
+<p><strong>Only the human does:</strong></p>
+<table>
+<thead>
+<tr>
+<th>Human-only step</th>
+<th>Why agents can't</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Operator Terraform applies &amp; GitHub environment approvals</td>
+<td>Billing/project permissions; the apply identity is deliberately not held by agents</td>
+</tr>
+<tr>
+<td>Domain purchase &amp; registrar delegation / DNS cutover</td>
+<td>Registrar account, payment, and the cutover decision</td>
+</tr>
+<tr>
+<td>Apple Developer / App Store Connect &amp; Google Play Console setup; first manual Play upload</td>
+<td>Store accounts, paid agreements, banking/tax, face-liveness and password checks the cloud browser can't pass (Play Console rejected the saved Google password twice — use the device browser, where the human is signed in)</td>
+</tr>
+<tr>
+<td>iOS signing secrets, keystore, API keys</td>
+<td>Secrets the human creates in Apple/Google consoles and pastes in</td>
+</tr>
+<tr>
+<td>Payments: Stripe/PayPal/merchant setup, Printful billing method</td>
+<td>Money movement; a billing method on file (Printful Wallet $0.00 blocks all real orders until the human adds a card)</td>
+</tr>
+<tr>
+<td>OAuth consent screen, authorized origins, Sign in with Apple capability</td>
+<td>Console flows requiring the account owner</td>
+</tr>
+<tr>
+<td>Legal review, privacy policy, store listings copy, age rating</td>
+<td>Judgment + liability</td>
+</tr>
+<tr>
+<td>Product decisions &amp; vetoes</td>
+<td>"Stay five", "sunglasses out for now", pass on Realterm/Anduril — the human decides, agents record the pass and stop surfacing it</td>
+</tr>
+<tr>
+<td>In-person checks</td>
+<td>Face-liveness camera check (X signup), feeling the app on a real phone, physical devices for the LAN/Nearby matrix</td>
+</tr>
+<tr>
+<td>Approving a send</td>
+<td>Any outward message/email/payment goes out only on the human's explicit word, with recipient, exact ask, and exact data named in advance</td>
+</tr>
+</tbody>
+</table>
+<p><strong>The rule behind the table:</strong> if a step needs the human's account, device, face, money, or judgment, agents prepare everything up to it, hand it over with the exact next step, and verify the result directly afterwards — never trust a report that it worked.</p>
+<hr />
+<h2>Starter checklist</h2>
+<p>Copy this into a new repo's <code>docs/playbook-checklist.md</code> and tick it off as you go.</p>
+<ul>
+<li>[ ] Repo created, <code>main</code> branch-protected: PRs required, status checks required, 1 distinct approval, stale-approval dismissal, resolved conversations, no direct pushes</li>
+<li>[ ] CI green on <code>main</code>: format, lint (<code>-D warnings</code>), tests, dependency audit, model checks (if any), perf budgets (if any)</li>
+<li>[ ] Backlog home chosen and written down: GitHub Issues <em>or</em> <code>docs/BACKLOG.md</code> — not both, not neither</li>
+<li>[ ] Agent workflow chosen and written in <code>AGENTS.md</code>: one-worktree-per-agent <em>or</em> claim system (<code>scripts/claim.sh</code>) — with push method (HTTPS via <code>gh</code>) and the no-stash rule</li>
+<li>[ ] Review rule written down: outside-harness review only; fix nits + focused re-review; land once reviewed + CI green without re-asking</li>
+<li>[ ] Scaffolding landed first: full directory layout, workspace/toolchain pinned, skills + <code>scripts/</code> in place</li>
+<li>[ ] Specs before code: TLA+ models (or equivalent) for rules/durable state, rules pinned in <code>docs/rules/</code>, mockup deck reviewed</li>
+<li>[ ] Terraform bootstrap: projects, billing, state bucket (versioned, locked), WIF plan/apply identities, environments prod/staging/sandbox, <code>.gitignore</code> covers state</li>
+<li>[ ] Secrets in Secret Manager/KMS; no secret values in repo, logs, or plan output; each webhook gets its own signing secret</li>
+<li>[ ] Deploy pipeline: push-to-<code>main</code> deploys Cloud Run, smoke-tests the live URL, migrations under an advisory lock</li>
+<li>[ ] Observability: structured logs, dashboard, uptime + 5xx + latency + DB alerts to the human's email; client-error reporting wired</li>
+<li>[ ] Feedback loop: user channel watched (Discord/forum), ack-once discipline, shipped-reply-on-deploy discipline</li>
+<li>[ ] Domain bought early; subdomain layout decided; domain mappings created <em>after</em> the service exists; DNS cutover verified from the public internet; OAuth origins updated for every new host</li>
+<li>[ ] Mobile (if any): final <code>appId</code> chosen before first store upload; signing secrets set by the human; internal → closed → production tracks; release workflow treated as the first real Android compile</li>
+<li>[ ] Human-only list written in the repo (<code>BACKLOG.md</code> "Owner" section): store accounts, payments, legal, DNS cutover, physical-device checks</li>
+</ul>
+<hr />
+<p><em>Built from: Beech (<code>github.com/markjen/beech</code>, Nov 22–28, 2026 — live at <a href="https://play.beech.games">play.beech.games</a>) and Dekki (<code>github.com/markjen/dekki</code>, Nov 27, 2026 — Terraform bootstrap #39/PR #133, eleven TLA+ models with checked-in TLC configs on <code>main</code>). Standing rules: Mark Jen, Nov 28, 2026 — never review our own PRs; always fix nits and re-review; always land once reviewed and clean.</em></p>
+  <footer>markjen.com</footer>
+</body>
+</html>
