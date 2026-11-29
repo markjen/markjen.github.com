@@ -110,6 +110,14 @@ scripts/claim.sh release review 43 &quot;$claim_sha&quot;
 <li><strong>Keep design and implementation aligned in the same PR.</strong> Update affected specs, tests, contract examples, architecture, and user flows in the same PR as behavior changes. Dekki's architecture doc carries an action-to-handler table mapping each TLA+ action to its Rust command and atomic boundary — updated by the task that owns that action.</li>
 <li><strong>Prototypes and spikes de-risk early.</strong> Dekki Phase 0: Rust/Verus proof prototype, app-links and Firebase guest-upgrade spike, Flutter-calling-Rust protobuf spike, and a LAN/Nearby device spike on physical hardware — before the vertical slice. Run the riskiest spike first; platform surprises found late cost the most.</li>
 </ul>
+<h3>Formal verification and static analysis</h3>
+<p>Models (§6 above) say what the system should do. Verification proves the code does it — for the parts where a bug costs real money.</p>
+<ul>
+<li><strong>Verus for the money code.</strong> Dekki verifies its pure executable functions with Verus (Rust): checked stack updates, card movement conservation, pot decomposition, payout arithmetic. Verified modules are kept free of I/O and external dependencies; ordinary Rust handles transport and persistence, validated against the state model with transaction fault injection and trace replay. The compiler checks types and memory safety; Verus checks the specified functional properties in the verified subset. Verus code lives in <code>src/verified/</code>; a Verus spike (#46) runs in Phase 0 before the vertical slice, and any PR adding Verus proofs adds its verification job to CI in the same PR.</li>
+<li><strong>Lean 4 as the alternative reference.</strong> If the proof team already uses Lean 4, it can serve as the executable reference implementation instead of — or alongside — Verus. Differential-test Lean against Rust when taking that route, and treat the two implementations as separate until a refinement argument connects them. Pick one primary; a second prover is a second codebase to maintain.</li>
+<li><strong>Static analysis is the cheap layer, and it runs on every PR.</strong> Dekki: <code>cargo fmt --check</code>, <code>cargo clippy -D warnings</code>, <code>cargo deny</code>, protobuf lint/compatibility, Flutter static analysis, doc-link validation. Beech: TypeScript typecheck, unit tests, headless-browser smoke test, perf budgets. These are required CI jobs, attached to branch protection when they become part of the default suite — a new check that isn't required is a suggestion agents will learn to ignore.</li>
+<li><strong>Verification has the same review discipline as code.</strong> A proof change goes up as a PR, gets an outside review, and lands only when the verification job is green. A model or proof that no longer matches the code is worse than no model at all — it certifies a lie — so spec, model, proof, and implementation change in the same PR.</li>
+</ul>
 <h2>7. Deploys &amp; releases</h2>
 <ul>
 <li><strong>One service for web and mobile.</strong> Beech: a single Cloud Run service serves the web app and the <code>/api/*</code> Hono API from the same origin (no CORS/cookie setup); Capacitor apps call the same API with a bearer token. Dekki: Cloud Run + regional Firestore + Identity Platform, one transactional head per table.</li>
@@ -248,6 +256,7 @@ scripts/claim.sh release review 43 &quot;$claim_sha&quot;
 <li>[ ] Review rule written down: outside-harness review only; fix nits + focused re-review; land once reviewed + CI green without re-asking</li>
 <li>[ ] Scaffolding landed first: full directory layout, workspace/toolchain pinned, skills + <code>scripts/</code> in place</li>
 <li>[ ] Specs before code: TLA+ models (or equivalent) for rules/durable state, rules pinned in <code>docs/rules/</code>, mockup deck reviewed</li>
+<li>[ ] Formal verification scoped: Verus (or Lean 4 as the executable reference) for money/state code, verification job in CI, proofs change in the same PR as the code they cover</li>
 <li>[ ] Terraform bootstrap: projects, billing, state bucket (versioned, locked), WIF plan/apply identities, environments prod/staging/sandbox, <code>.gitignore</code> covers state</li>
 <li>[ ] Secrets in Secret Manager/KMS; no secret values in repo, logs, or plan output; each webhook gets its own signing secret</li>
 <li>[ ] Deploy pipeline: push-to-<code>main</code> deploys Cloud Run, smoke-tests the live URL, migrations under an advisory lock</li>
